@@ -106,6 +106,24 @@ PAGE = """<!doctype html>
       align-items: center;
       gap: 10px;
       margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    .field-group {
+      margin-top: 12px;
+    }
+    .field-group label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    select {
+      width: 100%;
+      border: 1px solid #c8cfdd;
+      border-radius: 7px;
+      padding: 12px;
+      font: inherit;
+      background: #fff;
     }
     button.primary {
       border: 0;
@@ -220,7 +238,7 @@ PAGE = """<!doctype html>
 <body>
   <header>
     <h1>Philippine Media Web Scraping Verifier</h1>
-    <p>Submit a link or pasted text, then compare it with coverage from selected Philippine media and fact-checking sources.</p>
+    <p>Submit a link or pasted text, then compare it with coverage from selected Philippine media and fact-checking sources. English, Filipino, and mixed text are supported.</p>
   </header>
   <main>
     <section class="workspace">
@@ -239,8 +257,16 @@ PAGE = """<!doctype html>
         <span class="status" id="modeLabel">Paste content to validate</span>
       </div>
       <textarea id="textInput" placeholder="Paste a claim, post, transcript, or article text here..."></textarea>
-      <input id="urlInput" class="hidden" type="url" placeholder="https://example.com/news/article">
+      <input id="urlInput" class="hidden" type="text" inputmode="url" placeholder="example.com/news/article or https://example.com/news/article">
       <input id="imageInput" class="hidden" type="file" accept="image/png,image/jpeg,image/webp">
+      <div class="field-group">
+        <label for="languageMode">Text language mode</label>
+        <select id="languageMode">
+          <option value="multilingual">English + Filipino</option>
+          <option value="english">English only</option>
+          <option value="filipino">Filipino only</option>
+        </select>
+      </div>
       <div class="actions">
         <button class="primary" id="verifyBtn" type="button">Verify Content</button>
         <span class="status" id="status"></span>
@@ -260,6 +286,7 @@ PAGE = """<!doctype html>
     const textInput = document.getElementById('textInput');
     const urlInput = document.getElementById('urlInput');
     const imageInput = document.getElementById('imageInput');
+    const languageMode = document.getElementById('languageMode');
     const verifyBtn = document.getElementById('verifyBtn');
     const statusEl = document.getElementById('status');
     const errorEl = document.getElementById('error');
@@ -285,7 +312,7 @@ PAGE = """<!doctype html>
     imageTab.addEventListener('click', () => setMode('image'));
 
     verifyBtn.addEventListener('click', async () => {
-      const content = mode === 'text' ? textInput.value : urlInput.value;
+      const content = mode === 'text' ? textInput.value : normalizeUrlInput(urlInput.value);
       errorEl.textContent = '';
       reportEl.innerHTML = '';
       statusEl.textContent = mode === 'image'
@@ -293,9 +320,11 @@ PAGE = """<!doctype html>
         : 'Analyzing claim and scraping Philippine media coverage...';
       verifyBtn.disabled = true;
       try {
-        const payload = { content };
+        const payload = { content, inputMode: mode, languageMode: languageMode.value };
         if (mode === 'image') {
           payload.imageData = await readSelectedImage();
+          payload.content = '';
+          payload.inputMode = 'text';
         }
         const response = await fetch('/api/verify', {
           method: 'POST',
@@ -319,6 +348,9 @@ PAGE = """<!doctype html>
       const claims = data.claims && data.claims.length
         ? `<div class="match"><strong>Detected claim</strong><div class="meta">${escapeHtml(data.claims[0])}</div></div>`
         : '';
+      const languageMeta = data.language_mode
+        ? `<div class="match"><strong>Language mode</strong><div class="meta">${escapeHtml(describeLanguageMode(data.language_mode))}</div></div>`
+        : '';
       const matches = data.matches.length
         ? data.matches.map(match => `
           <div class="match">
@@ -337,7 +369,7 @@ PAGE = """<!doctype html>
           </div>
           <div class="score">${percent}%</div>
         </div>
-        <div class="matches">${claims}${matches}</div>`;
+        <div class="matches">${languageMeta}${claims}${matches}</div>`;
     }
 
     function readSelectedImage() {
@@ -349,6 +381,20 @@ PAGE = """<!doctype html>
         reader.addEventListener('error', () => reject(new Error('Could not read the selected image.')));
         reader.readAsDataURL(file);
       });
+    }
+
+    function normalizeUrlInput(value) {
+      if (mode !== 'url') return value;
+      const trimmed = value.trim();
+      if (!trimmed) return trimmed;
+      if (/^https?:\\/\\//i.test(trimmed)) return trimmed;
+      return `https://${trimmed}`;
+    }
+
+    function describeLanguageMode(value) {
+      if (value === 'english') return 'English only';
+      if (value === 'filipino') return 'Filipino only';
+      return 'English + Filipino';
     }
 
     function escapeHtml(value) {
@@ -381,12 +427,17 @@ class VerifyHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("content-length", "0"))
+            if size > 10_000_000:
+                self.respond_json({"error": "Request is too large."}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
             payload = json.loads(self.rfile.read(size) or b"{}")
             content = str(payload.get("content", ""))
+            input_mode = str(payload.get("inputMode", "")).strip().lower()
+            language_mode = str(payload.get("languageMode", "multilingual")).strip().lower()
             image_data = payload.get("imageData")
             if image_data:
                 content = extract_text_from_image_data(str(image_data))
-            report = validate_content(content)
+            report = validate_content(content, input_mode=input_mode, language_mode=language_mode)
             self.respond_json(report.to_dict())
         except Exception as exc:
             self.respond_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)

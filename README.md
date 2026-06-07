@@ -17,7 +17,7 @@ Open:
 http://127.0.0.1:8000
 ```
 
-You can paste text, submit a URL, or upload an image with readable text. The website extracts claim text, searches and scrapes configured Philippine media coverage through Google News RSS and source domains, compares matching coverage, and generates a validation report.
+You can paste text, submit a URL, or upload an image with readable text. The website extracts claim text, searches and scrapes configured Philippine media coverage through Google News RSS and source domains, compares matching coverage, and generates a validation report. The web UI also includes English-only, Filipino-only, and bilingual English + Filipino text modes.
 
 ## CLI Verification
 
@@ -29,6 +29,7 @@ python -m unittest
 ## What Is Included
 
 - Link or text submission
+- English, Filipino, or bilingual text handling
 - Image upload path for OCR-based text extraction
 - URL article-text extraction through web scraping
 - Philippine media source scraping/search through Google News RSS scoped by outlet domain
@@ -73,6 +74,10 @@ tests/
   test_verifier.py
   test_vectorizer.py
 ```
+
+## Full Documentation
+
+See [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md) for the complete project documentation, including tools used, verification process, architecture, module responsibilities, limitations, and future work.
 
 ## Important Note
 
