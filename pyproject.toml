@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nlp-project"
+version = "0.1.0"
+description = "A lightweight NLP starter project with preprocessing, TF-IDF, and Naive Bayes classification."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "NLP Project" }]
+dependencies = [
+    "Pillow>=12.2.0",
+    "pytesseract>=0.3.13",
+]
+
+[project.scripts]
+nlp-project = "nlp_project.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["nlp_project*"]
