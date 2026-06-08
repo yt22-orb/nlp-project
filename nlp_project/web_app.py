@@ -1265,24 +1265,35 @@ PAGE = """<!doctype html>
 
     function renderArticleCard(match) {
       const percent = Math.round(match.similarity * 100);
+      const weightedPercent = Math.round(Number(match.weighted_score || match.similarity || 0) * 100);
       const logoUrl = sourceLogos[match.source];
       const logo = logoUrl
         ? `<img class="source-logo" src="${escapeHtml(logoUrl)}" alt="${escapeHtml(match.source)} logo" onerror="this.replaceWith(sourceFallback('${escapeAttr(match.source)}'))">`
         : `<span class="source-fallback">${escapeHtml(initials(match.source))}</span>`;
       const snippet = match.snippet || 'Related coverage found from this trusted media source.';
+      const published = formatPublishedTime(match);
       return `
         <article class="article-card">
           <div class="source-logo-box">${logo}</div>
           <div>
             <a class="article-title" href="${escapeHtml(match.url)}" target="_blank" rel="noreferrer">${escapeHtml(match.title)}</a>
             <p class="article-snippet">${escapeHtml(snippet)}</p>
-            <div class="article-meta">${escapeHtml(match.source)} &middot; ${escapeHtml(match.published || 'date unavailable')}</div>
+            <div class="article-meta">${escapeHtml(match.source)} &middot; ${escapeHtml(published)}</div>
           </div>
           <div class="score-box">
-            <div><div class="score-value">${percent}%</div><div class="score-label">Similarity</div></div>
+            <div><div class="score-value">${weightedPercent}%</div><div class="score-label">Evidence</div><div class="score-label">${percent}% match</div></div>
             <a class="read-more" href="${escapeHtml(match.source_search_url || match.url)}" target="_blank" rel="noreferrer">Read more &gt;</a>
           </div>
         </article>`;
+    }
+
+    function formatPublishedTime(match) {
+      if (typeof match.age_hours === 'number') {
+        if (match.age_hours < 1) return 'published under 1 hour ago';
+        if (match.age_hours < 24) return `published ${Math.round(match.age_hours)} hours ago`;
+        return `published ${Math.round(match.age_hours / 24)} days ago`;
+      }
+      return match.published || 'date unavailable';
     }
 
     function sourceFallback(source) {

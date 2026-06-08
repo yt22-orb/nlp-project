@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from nlp_project.sources import source_for_url
@@ -6,11 +7,15 @@ from nlp_project.verifier import (
     SourceMatch,
     build_search_query,
     build_search_queries,
+    extract_named_terms,
     extract_url_candidate,
     is_probable_standalone_url,
     make_verdict,
     normalize_url,
+    parse_published_at,
+    recency_signal,
     validate_content,
+    weighted_match_score,
 )
 
 
@@ -53,14 +58,77 @@ class VerifierTest(unittest.TestCase):
 
     def test_make_verdict_corrobates_multiple_sources(self) -> None:
         matches = [
-            SourceMatch("Rappler", "Title", "https://rappler.com/a", "", 0.2),
-            SourceMatch("GMA News Online", "Title", "https://gmanetwork.com/news/a", "", 0.22),
+            SourceMatch("Rappler", "Title", "https://rappler.com/a", "", 0.2, outlet_id="rappler"),
+            SourceMatch("GMA News Online", "Title", "https://gmanetwork.com/news/a", "", 0.22, outlet_id="gma"),
         ]
 
         verdict, confidence, _ = make_verdict(matches, None)
 
         self.assertEqual(verdict, "Corroborated")
         self.assertGreaterEqual(confidence, 0.8)
+
+    def test_make_verdict_counts_canonical_outlets(self) -> None:
+        matches = [
+            SourceMatch(
+                "The Philippine Star",
+                "Title",
+                "https://philstar.com/a",
+                "",
+                0.24,
+                outlet_id="philstar",
+            ),
+            SourceMatch(
+                "Philstar.com",
+                "Title",
+                "https://philstar.com/b",
+                "",
+                0.23,
+                outlet_id="philstar",
+            ),
+        ]
+
+        verdict, _, _ = make_verdict(matches, None)
+
+        self.assertEqual(verdict, "Partially corroborated")
+
+    def test_parse_published_at_normalizes_rss_time_to_utc(self) -> None:
+        published_at = parse_published_at("Wed, 03 Jun 2026 04:27:13 GMT")
+
+        self.assertIsNotNone(published_at)
+        self.assertEqual(
+            published_at.isoformat(timespec="seconds"),
+            "2026-06-03T04:27:13+00:00",
+        )
+
+    def test_recency_signal_boosts_fresh_news_over_stale_news(self) -> None:
+        now = datetime(2026, 6, 8, 12, 0, tzinfo=timezone.utc)
+        fresh, fresh_age = recency_signal(
+            datetime(2026, 6, 8, 11, 45, tzinfo=timezone.utc),
+            now=now,
+        )
+        stale, stale_age = recency_signal(
+            datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc),
+            now=now,
+        )
+
+        self.assertGreater(fresh, stale)
+        self.assertLess(fresh_age, stale_age)
+
+    def test_weighted_match_score_uses_source_and_recency_weights(self) -> None:
+        fresh_weighted = weighted_match_score(
+            0.2,
+            source_weight=1.15,
+            speed_weight=1.05,
+            recency_score=1.0,
+        )
+        stale_unweighted = weighted_match_score(
+            0.2,
+            source_weight=1.0,
+            speed_weight=1.0,
+            recency_score=0.22,
+        )
+
+        self.assertGreater(fresh_weighted, stale_unweighted)
 
     @patch("nlp_project.verifier.search_media_sources")
     def test_validate_content_returns_report_for_text(self, search_media_sources) -> None:
@@ -96,6 +164,12 @@ class VerifierTest(unittest.TestCase):
 
         self.assertTrue(any("edukasyon" in query for query in queries))
         self.assertTrue(all(" ang " not in f" {query} " for query in queries))
+
+    def test_extract_named_terms_filters_weak_filipino_leaders(self) -> None:
+        terms = extract_named_terms("Ang Maynila ay naghahanda para sa Bagong Taon.")
+
+        self.assertNotIn("Ang Maynila", terms)
+        self.assertIn("Maynila", terms)
 
 
 if __name__ == "__main__":

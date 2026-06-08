@@ -23,11 +23,25 @@ class MultinomialNaiveBayes:
         self,
         features: Sequence[Mapping[str, float]],
         labels: Sequence[str],
+        *,
+        sample_weight: Sequence[float] | None = None,
+        class_weight: Mapping[str, float] | None = None,
     ) -> "MultinomialNaiveBayes":
         if len(features) != len(labels):
             raise ValueError("features and labels must have the same length")
         if not features:
             raise ValueError("features must not be empty")
+        if sample_weight is not None and len(sample_weight) != len(labels):
+            raise ValueError("sample_weight and labels must have the same length")
+
+        weights = list(sample_weight) if sample_weight is not None else [1.0] * len(labels)
+        class_weight = class_weight or {}
+        weighted_labels: list[float] = []
+        for label, weight in zip(labels, weights, strict=True):
+            combined_weight = weight * class_weight.get(label, 1.0)
+            if combined_weight <= 0:
+                raise ValueError("all sample and class weights must be greater than 0")
+            weighted_labels.append(combined_weight)
 
         label_counts = Counter(labels)
         self.classes_ = sorted(label_counts)
@@ -38,16 +52,19 @@ class MultinomialNaiveBayes:
             label: Counter() for label in self.classes_
         }
         class_feature_sum: dict[str, float] = defaultdict(float)
+        class_document_weight: dict[str, float] = defaultdict(float)
 
-        for row, label in zip(features, labels, strict=True):
+        for row, label, weight in zip(features, labels, weighted_labels, strict=True):
+            class_document_weight[label] += weight
             for term, value in row.items():
-                feature_totals[label][term] += value
-                class_feature_sum[label] += value
+                weighted_value = value * weight
+                feature_totals[label][term] += weighted_value
+                class_feature_sum[label] += weighted_value
 
-        total_documents = len(labels)
+        total_documents = sum(weighted_labels)
         self.class_log_prior_ = {
-            label: math.log(count / total_documents)
-            for label, count in label_counts.items()
+            label: math.log(class_document_weight[label] / total_documents)
+            for label in self.classes_
         }
 
         self.feature_log_prob_ = {}
@@ -86,3 +103,16 @@ class MultinomialNaiveBayes:
                 )
             scores[label] = score
         return scores
+
+    def predict_proba_one(self, row: Mapping[str, float]) -> dict[str, float]:
+        scores = self.predict_log_proba_one(row)
+        max_score = max(scores.values())
+        exp_scores = {
+            label: math.exp(score - max_score)
+            for label, score in scores.items()
+        }
+        total = sum(exp_scores.values())
+        return {
+            label: value / total
+            for label, value in exp_scores.items()
+        }

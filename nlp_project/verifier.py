@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import re
+import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from functools import lru_cache
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import quote_plus, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from nlp_project.article_extractor import clean_text, fetch_url_text, normalize_submitted_url
 from nlp_project.sources import PHILIPPINE_MEDIA_SOURCES, source_for_url
-from nlp_project.text_processing import ngrams, preprocess_for_language
+from nlp_project.text_processing import LANGUAGE_STOPWORDS, ngrams, preprocess_for_language
 
 
 URL_RE = re.compile(
@@ -25,6 +27,11 @@ SEARCH_TIMEOUT = 8
 ARTICLE_TIMEOUT = 8
 MAX_WORKERS = 12
 MAX_MATCHES = 14
+RECENT_SEARCH_WINDOW = "30d"
+RSS_CACHE_TTL_SECONDS = 120
+STRONG_SIMILARITY_THRESHOLD = 0.18
+STRONG_WEIGHTED_THRESHOLD = 0.19
+_RSS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 
 
 @dataclass
@@ -38,6 +45,13 @@ class SourceMatch:
     matched_terms: list[str] | None = None
     query: str = ""
     source_search_url: str = ""
+    outlet_id: str = ""
+    source_weight: float = 1.0
+    speed_weight: float = 1.0
+    recency_score: float = 0.0
+    weighted_score: float = 0.0
+    published_at: str = ""
+    age_hours: float | None = None
 
 
 @dataclass
@@ -177,9 +191,11 @@ def extract_claims(text: str) -> list[str]:
 def extract_named_terms(text: str) -> list[str]:
     terms = re.findall(r"\b[A-Z][A-Za-z0-9]*(?:[-\s]+[A-Z][A-Za-z0-9]*){0,4}\b", text)
     cleaned: list[str] = []
+    weak_leaders = LANGUAGE_STOPWORDS["multilingual"] | {"a", "an", "the", "this"}
     for term in terms:
-        term = re.sub(r"^(?:A|An|The|This)\s+", "", term).strip()
-        if len(term) <= 2 or term.lower() in {"the", "this"}:
+        term = re.sub(r"^(?:A|An|The|This|Ang|Mga|Si|Sina)\s+", "", term).strip()
+        first_token = term.split(maxsplit=1)[0].lower() if term else ""
+        if len(term) <= 2 or first_token in weak_leaders or term.lower() in weak_leaders:
             continue
         if term not in cleaned:
             cleaned.append(term)
@@ -235,31 +251,65 @@ def search_media_sources(
                         )
                         snippet = snippet or enriched[:240]
                 if similarity >= 0.08:
+                    published = item.get("pubDate", "")
+                    published_at = parse_published_at(published)
+                    recency_score, age_hours = recency_signal(published_at)
+                    weighted_score = weighted_match_score(
+                        similarity,
+                        source_weight=source.source_weight,
+                        speed_weight=source.speed_weight,
+                        recency_score=recency_score,
+                    )
                     matches.append(
                         SourceMatch(
                             source=source.name,
                             title=title,
                             url=url,
-                            published=item.get("pubDate", ""),
+                            published=published,
                             similarity=round(similarity, 3),
                             snippet=snippet,
                             matched_terms=matched_terms,
                             query=query,
                             source_search_url=build_source_search_url(source.search_domain, query),
+                            outlet_id=source.outlet_id,
+                            source_weight=source.source_weight,
+                            speed_weight=source.speed_weight,
+                            recency_score=round(recency_score, 3),
+                            weighted_score=round(weighted_score, 3),
+                            published_at=published_at.isoformat(timespec="seconds") if published_at else "",
+                            age_hours=round(age_hours, 2) if age_hours is not None else None,
                         )
                     )
 
-    return sorted(matches, key=lambda match: match.similarity, reverse=True)[:MAX_MATCHES]
+    return sorted(
+        matches,
+        key=lambda match: (match.weighted_score, match.similarity),
+        reverse=True,
+    )[:MAX_MATCHES]
 
 
 def fetch_source_query_items(search_domain: str, query: str) -> list[dict[str, str]]:
-    source_query = f"{query} site:{search_domain}"
-    feed_url = "https://news.google.com/rss/search?q=" + quote_plus(source_query)
-    return fetch_google_news_items(feed_url)
+    recent_query = f"{query} site:{search_domain} when:{RECENT_SEARCH_WINDOW}"
+    broad_query = f"{query} site:{search_domain}"
+    items: list[dict[str, str]] = []
+    seen_links: set[str] = set()
+    for source_query in (recent_query, broad_query):
+        feed_url = build_google_news_feed_url(source_query)
+        for item in fetch_google_news_items(feed_url):
+            link = item.get("link", "")
+            if link in seen_links:
+                continue
+            seen_links.add(link)
+            items.append(item)
+    return items
 
 
-@lru_cache(maxsize=256)
 def fetch_google_news_items(feed_url: str) -> list[dict[str, str]]:
+    now = time.monotonic()
+    cached = _RSS_CACHE.get(feed_url)
+    if cached and now - cached[0] < RSS_CACHE_TTL_SECONDS:
+        return [dict(item) for item in cached[1]]
+
     request = Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
     with urlopen(request, timeout=SEARCH_TIMEOUT) as response:
         xml_bytes = response.read(750_000)
@@ -272,7 +322,65 @@ def fetch_google_news_items(feed_url: str) -> list[dict[str, str]]:
             tag = child.tag.rsplit("}", 1)[-1]
             item_data[tag] = child.text or ""
         items.append(item_data)
+    if len(_RSS_CACHE) >= 256:
+        oldest_key = min(_RSS_CACHE, key=lambda key: _RSS_CACHE[key][0])
+        _RSS_CACHE.pop(oldest_key, None)
+    _RSS_CACHE[feed_url] = (now, [dict(item) for item in items])
     return items
+
+
+def build_google_news_feed_url(source_query: str) -> str:
+    return (
+        "https://news.google.com/rss/search?q="
+        + quote_plus(source_query)
+        + "&hl=en-PH&gl=PH&ceid=PH:en"
+    )
+
+
+def parse_published_at(value: str) -> datetime | None:
+    if not value.strip():
+        return None
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def recency_signal(
+    published_at: datetime | None,
+    *,
+    now: datetime | None = None,
+) -> tuple[float, float | None]:
+    if published_at is None:
+        return 0.35, None
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    age_hours = max(0.0, (now - published_at).total_seconds() / 3600)
+    if age_hours <= 1:
+        return 1.0, age_hours
+    if age_hours <= 24:
+        return 0.92, age_hours
+    if age_hours <= 72:
+        return 0.8, age_hours
+    if age_hours <= 168:
+        return 0.62, age_hours
+    if age_hours <= 720:
+        return 0.42, age_hours
+    return 0.22, age_hours
+
+
+def weighted_match_score(
+    similarity: float,
+    *,
+    source_weight: float,
+    speed_weight: float = 1.0,
+    recency_score: float,
+) -> float:
+    recency_multiplier = 0.86 + (0.28 * recency_score)
+    source_multiplier = (source_weight * 0.75) + (speed_weight * 0.25)
+    return min(1.0, similarity * source_multiplier * recency_multiplier)
 
 
 def text_similarity(left: str, right: str) -> float:
@@ -291,12 +399,8 @@ def claim_similarity(
     right_tokens = set(right_token_list)
     if not left_tokens or not right_tokens:
         return 0.0, []
-    intersection = len(left_tokens & right_tokens)
-    union = len(left_tokens | right_tokens)
     matched_terms = sorted(left_tokens & right_tokens, key=lambda token: (-len(token), token))
-    jaccard = intersection / union
-    coverage = intersection / len(left_tokens)
-    reverse_coverage = intersection / len(right_tokens)
+    jaccard, coverage, reverse_coverage = weighted_token_overlap(left_token_list, right_token_list)
     bigram_overlap = ngram_overlap(left_token_list, right_token_list, 2)
     trigram_overlap = ngram_overlap(left_token_list, right_token_list, 3)
     entity_bonus = entity_overlap_bonus(left, right)
@@ -311,6 +415,35 @@ def claim_similarity(
         + phrase_bonus
     )
     return min(score, 1.0), matched_terms[:10]
+
+
+def weighted_token_overlap(left_tokens: list[str], right_tokens: list[str]) -> tuple[float, float, float]:
+    left_counts = Counter(left_tokens)
+    right_counts = Counter(right_tokens)
+    shared_tokens = left_counts.keys() & right_counts.keys()
+    if not shared_tokens:
+        return 0.0, 0.0, 0.0
+
+    left_total = weighted_token_total(left_counts)
+    right_total = weighted_token_total(right_counts)
+    overlap = sum(
+        min(left_counts[token], right_counts[token]) * token_importance(token)
+        for token in shared_tokens
+    )
+    union = left_total + right_total - overlap
+    return (
+        overlap / union if union else 0.0,
+        overlap / left_total if left_total else 0.0,
+        overlap / right_total if right_total else 0.0,
+    )
+
+
+def weighted_token_total(counts: Counter[str]) -> float:
+    return sum(count * token_importance(token) for token, count in counts.items())
+
+
+def token_importance(token: str) -> float:
+    return 1.0 + min(len(token), 14) / 14
 
 
 def phrase_overlap_bonus(left: str, right: str, *, language_mode: str = "multilingual") -> float:
@@ -389,14 +522,15 @@ class TextOnlyHTMLParser(HTMLParser):
 
 
 def make_verdict(matches: list[SourceMatch], submitted_source: str | None) -> tuple[str, float, str]:
-    strong_matches = [match for match in matches if match.similarity >= 0.18]
-    source_count = len({match.source for match in strong_matches})
-    top_scores = sorted((match.similarity for match in strong_matches), reverse=True)[:5]
+    strong_matches = [match for match in matches if is_strong_match(match)]
+    source_count = len({match.outlet_id or match.source for match in strong_matches})
+    top_scores = sorted((evidence_score(match) for match in strong_matches), reverse=True)[:5]
     average_top_score = sum(top_scores) / len(top_scores) if top_scores else 0.0
     best_score = top_scores[0] if top_scores else 0.0
 
     if source_count >= 2:
-        confidence = min(0.96, 0.68 + source_count * 0.06 + average_top_score * 0.28 + best_score * 0.14)
+        diversity_weight = min(0.18, source_count * 0.055)
+        confidence = min(0.97, 0.62 + diversity_weight + average_top_score * 0.34 + best_score * 0.18)
         confidence = max(0.8, confidence)
         return (
             "Corroborated",
@@ -405,7 +539,7 @@ def make_verdict(matches: list[SourceMatch], submitted_source: str | None) -> tu
         )
 
     if strong_matches:
-        confidence = min(0.78, 0.55 + best_score * 0.35 + (0.06 if submitted_source else 0.0))
+        confidence = min(0.79, 0.48 + best_score * 0.42 + (0.05 if submitted_source else 0.0))
         return (
             "Partially corroborated",
             round(confidence, 2),
@@ -423,4 +557,26 @@ def make_verdict(matches: list[SourceMatch], submitted_source: str | None) -> tu
         "Unverified",
         0.3,
         "No strong matching coverage was found from the configured Philippine media outlets. This should be manually reviewed before sharing.",
+    )
+
+
+def is_strong_match(match: SourceMatch) -> bool:
+    weighted_score = evidence_score(match)
+    return (
+        match.similarity >= STRONG_SIMILARITY_THRESHOLD
+        or (
+            match.similarity >= 0.15
+            and weighted_score >= STRONG_WEIGHTED_THRESHOLD
+        )
+    )
+
+
+def evidence_score(match: SourceMatch) -> float:
+    if match.weighted_score:
+        return match.weighted_score
+    return weighted_match_score(
+        match.similarity,
+        source_weight=match.source_weight,
+        speed_weight=match.speed_weight,
+        recency_score=match.recency_score,
     )

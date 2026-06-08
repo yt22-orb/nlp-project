@@ -30,6 +30,13 @@ class TextClassificationPipeline:
         scores = self.classifier.predict_log_proba_one(row)
         return label, scores
 
+    def predict_proba(self, text: str) -> tuple[str, dict[str, float]]:
+        row = self.vectorizer.transform([text])[0]
+        probabilities = self.classifier.predict_proba_one(row)
+        if not row:
+            return "unknown", probabilities
+        return max(probabilities, key=probabilities.get), probabilities
+
 
 def train_demo_pipeline() -> TextClassificationPipeline:
     labels = [label for label, _ in SAMPLE_TRAINING_DATA]
