@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
+from nlp_project.crowdsource import add_crowdsource_submission
 from nlp_project.image_ocr import extract_text_from_image_data
 from nlp_project.sources import PHILIPPINE_MEDIA_SOURCES
 from nlp_project.verifier import validate_content
@@ -97,9 +98,13 @@ PAGE = """<!doctype html>
     }
 
     .brand-mark {
-      width: 48px;
-      height: 48px;
+      width: 52px;
+      height: 52px;
       flex: 0 0 auto;
+      border-radius: 12px;
+      object-fit: cover;
+      object-position: center;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, .22);
     }
 
     .brand-title {
@@ -143,6 +148,11 @@ PAGE = """<!doctype html>
     .top-link:hover, .language-pill:hover {
       background: rgba(255, 255, 255, .1);
       text-decoration: none;
+    }
+
+    .top-link.active {
+      background: rgba(255, 255, 255, .14);
+      border-color: rgba(255, 255, 255, .28);
     }
 
     .language-pill {
@@ -208,7 +218,10 @@ PAGE = """<!doctype html>
       color: var(--navy);
     }
 
-    .side-link:hover { background: #f1f6ff; }
+    .side-link:hover {
+      background: #f1f6ff;
+      text-decoration: none;
+    }
 
     .mission-card {
       margin-top: 12px;
@@ -229,12 +242,49 @@ PAGE = """<!doctype html>
       margin: 0;
       color: var(--muted);
       font-size: 15px;
+      line-height: 1.5;
     }
 
     .main-content {
       min-width: 0;
       display: grid;
       gap: 18px;
+    }
+
+    .about-content { display: none; }
+
+    .about-page .layout {
+      grid-template-columns: 260px minmax(0, 1fr);
+    }
+
+    .about-page .verify-content,
+    .about-page .right-rail {
+      display: none;
+    }
+
+    .about-page .about-content {
+      display: grid;
+      align-content: start;
+    }
+
+    .about-page .floating-note {
+      display: none;
+    }
+
+    .about-page-card {
+      margin-top: 0;
+      min-height: 156px;
+      padding: 26px;
+    }
+
+    .about-page-card .mission-heading {
+      font-size: 24px;
+      margin-bottom: 12px;
+    }
+
+    .about-page-card p {
+      color: var(--navy);
+      font-size: 18px;
     }
 
     .section-label {
@@ -256,7 +306,7 @@ PAGE = """<!doctype html>
 
     .tabs {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr);
       border-bottom: 1px solid var(--line);
       background: #fff;
     }
@@ -393,6 +443,31 @@ PAGE = """<!doctype html>
 
     .primary-button.loading .spinner { display: block; }
     .hidden { display: none !important; }
+
+    .secondary-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 42px;
+      border: 1px solid #bfd4f1;
+      border-radius: 8px;
+      padding: 10px 14px;
+      background: #f7fbff;
+      color: var(--navy);
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .secondary-button:hover {
+      background: var(--sky-soft);
+      text-decoration: none;
+    }
+
+    .secondary-button:disabled {
+      opacity: .68;
+      cursor: wait;
+    }
 
     .status-line {
       min-height: 21px;
@@ -862,6 +937,96 @@ PAGE = """<!doctype html>
       line-height: 1.2;
     }
 
+    .crowdsource-form {
+      display: grid;
+      gap: 10px;
+    }
+
+    .crowdsource-form input,
+    .crowdsource-form textarea {
+      width: 100%;
+      border: 1px solid #c9d6e8;
+      border-radius: 8px;
+      background: #fbfdff;
+      color: var(--charcoal);
+      padding: 10px 12px;
+      font-size: 14px;
+    }
+
+    .crowdsource-form textarea {
+      min-height: 74px;
+      resize: vertical;
+    }
+
+    .floating-note {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 20;
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+      width: min(410px, calc(100vw - 36px));
+      border: 1px solid #b7d4ff;
+      border-radius: 16px;
+      padding: 14px 16px 14px 14px;
+      background: rgba(255, 255, 255, .96);
+      color: var(--charcoal);
+      box-shadow: 0 18px 38px rgba(11, 31, 58, .18), 0 0 0 0 rgba(59, 130, 246, .34);
+      animation: noteGlow 2.8s ease-in-out infinite;
+      overflow: visible;
+    }
+
+    .floating-note::before {
+      content: "";
+      position: absolute;
+      inset: -7px;
+      border: 2px solid rgba(59, 130, 246, .42);
+      border-radius: 21px;
+      opacity: .78;
+      animation: notePulse 2.8s ease-in-out infinite;
+      pointer-events: none;
+    }
+
+    .floating-note::after {
+      content: "";
+      position: absolute;
+      left: 6px;
+      top: 50%;
+      width: 70px;
+      height: 70px;
+      border: 2px dashed rgba(11, 31, 58, .36);
+      border-radius: 50%;
+      transform: translateY(-50%);
+      animation: orbitSpin 5s linear infinite;
+      pointer-events: none;
+    }
+
+    .floating-note-mark {
+      position: relative;
+      z-index: 1;
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      object-fit: cover;
+      box-shadow: 0 0 0 4px #fff, 0 7px 18px rgba(59, 130, 246, .24);
+    }
+
+    .floating-note strong {
+      display: block;
+      margin-bottom: 5px;
+      color: var(--navy);
+      font-size: 15px;
+    }
+
+    .floating-note p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
     @keyframes shimmer {
       100% { transform: translateX(100%); }
     }
@@ -870,8 +1035,23 @@ PAGE = """<!doctype html>
       to { transform: rotate(360deg); }
     }
 
+    @keyframes noteGlow {
+      0%, 100% { box-shadow: 0 18px 38px rgba(11, 31, 58, .18), 0 0 0 0 rgba(59, 130, 246, .26); }
+      50% { box-shadow: 0 18px 38px rgba(11, 31, 58, .2), 0 0 0 9px rgba(59, 130, 246, .08); }
+    }
+
+    @keyframes notePulse {
+      0%, 100% { transform: scale(1); opacity: .64; }
+      50% { transform: scale(1.025); opacity: 1; }
+    }
+
+    @keyframes orbitSpin {
+      to { transform: translateY(-50%) rotate(360deg); }
+    }
+
     @media (max-width: 1199px) {
       .layout { grid-template-columns: 220px minmax(0, 1fr); }
+      .about-page .layout { grid-template-columns: 220px minmax(0, 1fr); }
       .right-rail {
         grid-column: 1 / -1;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -888,7 +1068,11 @@ PAGE = """<!doctype html>
         width: 100%;
         justify-content: flex-start;
       }
-      .layout { grid-template-columns: 1fr; }
+      .layout {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .about-page .layout { grid-template-columns: 1fr; }
       .nav-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .right-rail { grid-template-columns: 1fr; }
       .article-card { grid-template-columns: 66px minmax(0, 1fr); }
@@ -918,6 +1102,7 @@ PAGE = """<!doctype html>
       .layout {
         width: min(100% - 20px, 1500px);
         padding-top: 14px;
+        gap: 10px;
       }
       .top-link, .language-pill {
         padding: 8px 10px;
@@ -932,77 +1117,60 @@ PAGE = """<!doctype html>
       .primary-button { width: 100%; }
       .nav-panel { grid-template-columns: 1fr; }
       .empty-state h2 { font-size: 30px; }
+      .floating-note {
+        right: 10px;
+        bottom: 10px;
+        grid-template-columns: 48px minmax(0, 1fr);
+        width: calc(100vw - 20px);
+      }
+      .floating-note-mark {
+        width: 46px;
+        height: 46px;
+      }
+      .floating-note::after {
+        left: 4px;
+        width: 62px;
+        height: 62px;
+      }
     }
   </style>
 </head>
-<body>
+<body class="__PAGE_CLASS__">
   <header class="app-header">
     <div class="brand" aria-label="Chika Check">
-      <svg class="brand-mark" viewBox="0 0 64 64" role="img" aria-label="Shield check logo">
-        <path d="M32 5 52 13v14c0 15-8 25-20 32C20 52 12 42 12 27V13L32 5Z" fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
-        <path d="m22 32 7 7 15-18" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+      <img class="brand-mark" src="__BRAND_LOGO__" alt="Chika Check logo">
       <div>
         <h1 class="brand-title">Chika Check</h1>
         <p class="brand-tagline">Verify. Inform. Trust.</p>
       </div>
     </div>
     <nav class="top-nav" aria-label="Primary navigation">
-      <a class="top-link" href="#verify"><img class="icon header-icon" src="__ICON_SEARCH__" alt=""> Verify</a>
-      <a class="top-link" href="#how-it-works"><img class="icon header-icon" src="__ICON_INFO__" alt=""> How It Works</a>
-      <button class="language-pill" type="button" aria-label="Language selector">
-        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>
-          <path d="M3 12h18M12 3c2.4 2.7 3.6 5.7 3.6 9s-1.2 6.3-3.6 9M12 3c-2.4 2.7-3.6 5.7-3.6 9s1.2 6.3 3.6 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-        </svg>
-        Filipino
-        <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-          <path d="m5 7 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-        </svg>
-      </button>
+      <a class="top-link __VERIFY_ACTIVE__" href="/"><img class="icon header-icon" src="__ICON_SEARCH__" alt=""> Verify</a>
+      <a class="top-link __ABOUT_ACTIVE__" href="/about"><img class="icon header-icon" src="__ICON_CHECK_NAVY__" alt=""> About Us</a>
     </nav>
   </header>
 
   <main class="layout">
     <aside class="sidebar" aria-label="Chika Check navigation">
       <nav class="nav-panel">
-        <button class="side-link active" type="button"><img class="icon" src="__ICON_SEARCH__" alt=""> Verify</button>
-        <button class="side-link" type="button"><img class="icon" src="__ICON_INFO__" alt=""> How It Works</button>
-        <button class="side-link" type="button"><img class="icon" src="__ICON_CHECK_NAVY__" alt=""> About Us</button>
-        <button class="side-link" type="button"><img class="icon" src="__ICON_DOCUMENT__" alt=""> Tips & Resources</button>
-        <button class="side-link" type="button"><img class="icon" src="__ICON_INFO__" alt=""> FAQ</button>
+        <a class="side-link __VERIFY_ACTIVE__" href="/"><img class="icon" src="__ICON_SEARCH__" alt=""> Verify</a>
+        <a class="side-link __ABOUT_ACTIVE__" href="/about"><img class="icon" src="__ICON_CHECK_NAVY__" alt=""> About Us</a>
       </nav>
-      <section class="mission-card" aria-labelledby="mission-title">
-        <h2 class="mission-heading" id="mission-title"><img class="icon" src="__ICON_CHECK_NAVY__" alt=""> Our Mission</h2>
-        <p>Promoting truth and media literacy for a better Philippines.</p>
-      </section>
     </aside>
 
-    <section class="main-content" id="verify" aria-label="Verification workspace">
+    <section class="main-content verify-content" id="verify" aria-label="Verification workspace">
       <section aria-labelledby="input-title">
         <h2 class="section-label" id="input-title">Input Section</h2>
         <div class="input-shell">
           <div class="tabs" role="tablist" aria-label="Input type">
             <button class="tab active" id="textTab" type="button" role="tab" aria-selected="true" aria-controls="textPanel">
-              <img class="icon" src="__ICON_DOCUMENT__" alt=""> Text
-            </button>
-            <button class="tab" id="urlTab" type="button" role="tab" aria-selected="false" aria-controls="urlPanel">
-              <img class="icon" src="__ICON_LINK__" alt=""> Link
-            </button>
-            <button class="tab" id="imageTab" type="button" role="tab" aria-selected="false" aria-controls="imagePanel">
-              <img class="icon" src="__ICON_IMAGE__" alt=""> Image
+              <img class="icon" src="__ICON_DOCUMENT__" alt=""> Caption
             </button>
           </div>
           <div class="input-body">
             <div class="input-wrap" id="textPanel" role="tabpanel" aria-labelledby="textTab">
-              <textarea id="textInput" placeholder="Paste a claim, post, or article text here..." aria-label="Claim text"></textarea>
+              <textarea id="textInput" placeholder="Paste a Facebook or social media caption here..." aria-label="Social media caption"></textarea>
               <span class="char-counter" id="charCounter">0 / No limit</span>
-            </div>
-            <div class="input-wrap hidden" id="urlPanel" role="tabpanel" aria-labelledby="urlTab">
-              <input id="urlInput" type="text" inputmode="url" placeholder="example.com/news/article or https://example.com/news/article" aria-label="Article link">
-            </div>
-            <div class="input-wrap hidden" id="imagePanel" role="tabpanel" aria-labelledby="imageTab">
-              <input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Upload an image with readable text">
             </div>
             <div class="input-footer">
               <span class="language-badge" id="languageBadge">
@@ -1030,7 +1198,7 @@ PAGE = """<!doctype html>
             <h2 class="section-label">Results Section</h2>
             <h3 class="results-heading" id="results-title">Ready to verify</h3>
           </div>
-          <span class="results-count" id="resultsCount">Paste a claim to begin.</span>
+          <span class="results-count" id="resultsCount">Paste a caption to begin.</span>
         </div>
         <div id="report">
           <div class="empty-state">
@@ -1070,6 +1238,13 @@ PAGE = """<!doctype html>
       </section>
     </section>
 
+    <section class="main-content about-content" id="about-us" aria-label="About Chika Check">
+      <section class="mission-card about-page-card" aria-labelledby="about-page-title">
+        <h2 class="mission-heading" id="about-page-title"><img class="icon" src="__ICON_CHECK_NAVY__" alt=""> About Us</h2>
+        <p>CS33S1 NLP Project:&gt;</p>
+      </section>
+    </section>
+
     <aside class="right-rail" aria-label="Verification support panels">
       <section class="panel">
         <h2 class="panel-title"><img class="icon" src="__ICON_HISTORY__" alt=""> Search History</h2>
@@ -1082,28 +1257,40 @@ PAGE = """<!doctype html>
         <img class="credibility-icon" id="credibilityIcon" src="__ICON_STATUS_UNVERIFIED__" alt="">
         <p class="credibility-status" id="credibilityStatus">Awaiting Claim</p>
         <p class="credibility-subtitle" id="credibilitySubtitle">No analysis yet</p>
-        <p class="credibility-summary" id="credibilitySummary">Submit text, a link, or an image to compare the claim with trusted Philippine media sources.</p>
+        <p class="credibility-summary" id="credibilitySummary">Submit a social media caption to compare it with trusted Philippine media sources.</p>
       </section>
 
       <section class="panel">
         <h2 class="panel-title">Trusted Sources</h2>
         <ul class="source-list">__SOURCES__</ul>
       </section>
+
+      <section class="panel">
+        <h2 class="panel-title">Crowdsource Recent Lead</h2>
+        <div class="crowdsource-form">
+          <input id="leadUrl" type="url" placeholder="Paste a recent trusted article link" aria-label="Recent article link">
+          <textarea id="leadNote" placeholder="Short note or caption to connect it with future checks" aria-label="Crowdsource note"></textarea>
+          <button class="secondary-button" id="leadSubmit" type="button">Submit Lead</button>
+          <p class="status-line" id="leadStatus" role="status" aria-live="polite"></p>
+        </div>
+      </section>
     </aside>
   </main>
+
+  <aside class="floating-note" aria-label="Project notice">
+    <img class="floating-note-mark" src="__BRAND_LOGO__" alt="">
+    <span>
+      <strong>Caption checker reminder</strong>
+      <p>Use Chika Check for Facebook or social captions, but do not rely on it fully yet. Data is limited, so treat it as an early warning and double-check trusted sources before sharing.</p>
+    </span>
+  </aside>
 
   <script>
     const sourceLogos = __SOURCE_LOGOS__;
     const icons = __ICONS__;
     const textTab = document.getElementById('textTab');
-    const urlTab = document.getElementById('urlTab');
-    const imageTab = document.getElementById('imageTab');
     const textPanel = document.getElementById('textPanel');
-    const urlPanel = document.getElementById('urlPanel');
-    const imagePanel = document.getElementById('imagePanel');
     const textInput = document.getElementById('textInput');
-    const urlInput = document.getElementById('urlInput');
-    const imageInput = document.getElementById('imageInput');
     const charCounter = document.getElementById('charCounter');
     const languageLabel = document.getElementById('languageLabel');
     const verifyBtn = document.getElementById('verifyBtn');
@@ -1120,42 +1307,32 @@ PAGE = """<!doctype html>
     const credibilitySubtitle = document.getElementById('credibilitySubtitle');
     const credibilitySummary = document.getElementById('credibilitySummary');
     const viewHistoryBtn = document.getElementById('viewHistoryBtn');
+    const leadUrl = document.getElementById('leadUrl');
+    const leadNote = document.getElementById('leadNote');
+    const leadSubmit = document.getElementById('leadSubmit');
+    const leadStatus = document.getElementById('leadStatus');
     let mode = 'text';
     let lastHistoryExpanded = false;
 
     const filipinoTerms = new Set(['ako', 'ang', 'ano', 'at', 'ayon', 'ba', 'dahil', 'din', 'dito', 'hindi', 'ka', 'kailangan', 'kung', 'lang', 'may', 'mga', 'mo', 'na', 'ng', 'nito', 'pa', 'para', 'po', 'rin', 'sa', 'si', 'sila', 'tayo', 'wala']);
 
-    function setMode(nextMode) {
-      mode = nextMode;
-      const tabMap = { text: textTab, url: urlTab, image: imageTab };
-      const panelMap = { text: textPanel, url: urlPanel, image: imagePanel };
-      Object.keys(tabMap).forEach((key) => {
-        const active = key === mode;
-        tabMap[key].classList.toggle('active', active);
-        tabMap[key].setAttribute('aria-selected', String(active));
-        panelMap[key].classList.toggle('hidden', !active);
-      });
+    function setMode() {
+      mode = 'text';
+      textTab.classList.add('active');
+      textTab.setAttribute('aria-selected', 'true');
+      textPanel.classList.remove('hidden');
       updateLanguageBadge();
       updateCounter();
     }
 
     function activeContent() {
-      if (mode === 'text') return textInput.value;
-      if (mode === 'url') return urlInput.value;
-      return '';
-    }
-
-    function normalizeUrlInput(value) {
-      const trimmed = value.trim();
-      if (!trimmed) return trimmed;
-      if (/^https?:\\/\\//i.test(trimmed)) return trimmed;
-      return `https://${trimmed}`;
+      return textInput.value;
     }
 
     function updateCounter() {
-      const count = mode === 'url' ? urlInput.value.length : textInput.value.length;
+      const count = textInput.value.length;
       charCounter.textContent = `${count} / No limit`;
-      charCounter.classList.toggle('hidden', mode === 'image');
+      charCounter.classList.remove('hidden');
     }
 
     function detectLanguage(text) {
@@ -1170,10 +1347,6 @@ PAGE = """<!doctype html>
     }
 
     function updateLanguageBadge() {
-      if (mode === 'image') {
-        languageLabel.textContent = 'Image text will be detected after upload';
-        return;
-      }
       languageLabel.textContent = detectLanguage(activeContent()).label;
     }
 
@@ -1181,6 +1354,11 @@ PAGE = """<!doctype html>
       verifyBtn.disabled = isLoading;
       verifyBtn.classList.toggle('loading', isLoading);
       verifyText.textContent = isLoading ? 'Verifying...' : 'Verify Claim';
+    }
+
+    function setLeadLoading(isLoading) {
+      leadSubmit.disabled = isLoading;
+      leadSubmit.textContent = isLoading ? 'Submitting...' : 'Submit Lead';
     }
 
     function renderSkeleton() {
@@ -1205,17 +1383,11 @@ PAGE = """<!doctype html>
       setLoading(true);
       const language = detectLanguage(activeContent());
       const payload = {
-        content: mode === 'url' ? normalizeUrlInput(urlInput.value) : textInput.value,
-        inputMode: mode,
+        content: textInput.value,
+        inputMode: 'text',
         languageMode: language.mode
       };
       try {
-        if (mode === 'image') {
-          payload.imageData = await readSelectedImage();
-          payload.content = '';
-          payload.inputMode = 'text';
-          payload.languageMode = 'multilingual';
-        }
         const response = await fetch('/api/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1224,7 +1396,7 @@ PAGE = """<!doctype html>
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Verification failed.');
         renderReport(data);
-        addHistory(data, payload.content || 'Image upload');
+        addHistory(data, payload.content);
         renderHistory();
         statusEl.textContent = 'Report ready';
       } catch (error) {
@@ -1239,15 +1411,30 @@ PAGE = """<!doctype html>
       }
     }
 
-    function readSelectedImage() {
-      const file = imageInput.files && imageInput.files[0];
-      if (!file) throw new Error('Choose an image first.');
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.addEventListener('load', () => resolve(reader.result));
-        reader.addEventListener('error', () => reject(new Error('Could not read the selected image.')));
-        reader.readAsDataURL(file);
-      });
+    async function submitLead() {
+      leadStatus.textContent = '';
+      const payload = {
+        url: leadUrl.value,
+        note: leadNote.value,
+        caption: textInput.value
+      };
+      setLeadLoading(true);
+      try {
+        const response = await fetch('/api/crowdsource', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not save the lead.');
+        leadUrl.value = '';
+        leadNote.value = '';
+        leadStatus.textContent = 'Recent lead saved for future checks.';
+      } catch (error) {
+        leadStatus.textContent = error.message;
+      } finally {
+        setLeadLoading(false);
+      }
     }
 
     function renderReport(data) {
@@ -1340,7 +1527,7 @@ PAGE = """<!doctype html>
         key: 'unverified',
         label: 'Awaiting Claim',
         subtitle: 'No analysis yet',
-        summary: 'Submit text, a link, or an image to compare the claim with trusted Philippine media sources.',
+        summary: 'Submit a social media caption to compare it with trusted Philippine media sources.',
         icon: icons.unverified,
         color: '#6b7280',
         neutral: true
@@ -1414,9 +1601,7 @@ PAGE = """<!doctype html>
     }
 
     function focusInput() {
-      if (mode === 'text') textInput.focus();
-      if (mode === 'url') urlInput.focus();
-      if (mode === 'image') imageInput.focus();
+      textInput.focus();
     }
 
     function initials(value) {
@@ -1436,13 +1621,11 @@ PAGE = """<!doctype html>
         .replaceAll("'", '&#039;');
     }
 
-    textTab.addEventListener('click', () => setMode('text'));
-    urlTab.addEventListener('click', () => setMode('url'));
-    imageTab.addEventListener('click', () => setMode('image'));
+    textTab.addEventListener('click', setMode);
     textInput.addEventListener('input', () => { updateCounter(); updateLanguageBadge(); });
-    urlInput.addEventListener('input', () => { updateCounter(); updateLanguageBadge(); });
     verifyBtn.addEventListener('click', verifyClaim);
     viewHistoryBtn.addEventListener('click', () => { lastHistoryExpanded = !lastHistoryExpanded; renderHistory(); });
+    leadSubmit.addEventListener('click', submitLead);
 
     updateCounter();
     updateLanguageBadge();
@@ -1456,7 +1639,10 @@ class VerifyHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         request_path = urlparse(self.path).path
         if request_path in {"/", "/index.html"}:
-            self.respond_html(render_page())
+            self.respond_html(render_page("verify"))
+            return
+        if request_path in {"/about", "/about/"}:
+            self.respond_html(render_page("about"))
             return
         if request_path.startswith("/assets/media-logos/"):
             self.respond_asset(MEDIA_LOGOS_DIR, request_path.removeprefix("/assets/media-logos/"))
@@ -1467,7 +1653,11 @@ class VerifyHandler(BaseHTTPRequestHandler):
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if self.path != "/api/verify":
+        request_path = urlparse(self.path).path
+        if request_path == "/api/crowdsource":
+            self.handle_crowdsource_post()
+            return
+        if request_path != "/api/verify":
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
@@ -1484,6 +1674,22 @@ class VerifyHandler(BaseHTTPRequestHandler):
                 content = extract_text_from_image_data(str(image_data))
             report = validate_content(content, input_mode=input_mode, language_mode=language_mode)
             self.respond_json(report.to_dict())
+        except Exception as exc:
+            self.respond_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+
+    def handle_crowdsource_post(self) -> None:
+        try:
+            size = int(self.headers.get("content-length", "0"))
+            if size > 100_000:
+                self.respond_json({"error": "Submission is too large."}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
+            payload = json.loads(self.rfile.read(size) or b"{}")
+            item = add_crowdsource_submission(
+                url=str(payload.get("url", "")),
+                caption=str(payload.get("caption", "")),
+                note=str(payload.get("note", "")),
+            )
+            self.respond_json({"ok": True, "submission": item})
         except Exception as exc:
             self.respond_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 
@@ -1529,7 +1735,8 @@ class VerifyHandler(BaseHTTPRequestHandler):
         return
 
 
-def render_page() -> str:
+def render_page(page_mode: str = "verify") -> str:
+    page_mode = "about" if page_mode == "about" else "verify"
     source_logos = {
         source: asset_url("media-logos", filename)
         for source, filename in SOURCE_LOGO_FILES.items()
@@ -1577,9 +1784,13 @@ def render_page() -> str:
         for source in PHILIPPINE_MEDIA_SOURCES
     )
     replacements = {
+        "__PAGE_CLASS__": f"{page_mode}-page",
+        "__VERIFY_ACTIVE__": "active" if page_mode == "verify" else "",
+        "__ABOUT_ACTIVE__": "active" if page_mode == "about" else "",
         "__SOURCES__": sources_html,
         "__SOURCE_LOGOS__": json.dumps(source_logos),
         "__ICONS__": json.dumps(icons),
+        "__BRAND_LOGO__": asset_url("icons", "brand/chika_check_logo_2.png"),
         "__ICON_SEARCH__": icons["search"],
         "__ICON_INFO__": icons["info"],
         "__ICON_HISTORY__": icons["history"],

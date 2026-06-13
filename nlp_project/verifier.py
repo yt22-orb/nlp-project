@@ -15,6 +15,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from nlp_project.article_extractor import clean_text, fetch_url_text, normalize_submitted_url
+from nlp_project.crowdsource import load_crowdsource_submissions
 from nlp_project.sources import PHILIPPINE_MEDIA_SOURCES, source_for_url
 from nlp_project.text_processing import LANGUAGE_STOPWORDS, ngrams, preprocess_for_language
 
@@ -26,11 +27,13 @@ URL_RE = re.compile(
 SEARCH_TIMEOUT = 8
 ARTICLE_TIMEOUT = 8
 MAX_WORKERS = 12
-MAX_MATCHES = 14
-RECENT_SEARCH_WINDOW = "30d"
+MAX_MATCHES = 20
+MAX_ITEMS_PER_SOURCE_QUERY = 5
+RECENT_SEARCH_WINDOWS = ("1d", "7d", "30d")
 RSS_CACHE_TTL_SECONDS = 120
 STRONG_SIMILARITY_THRESHOLD = 0.18
 STRONG_WEIGHTED_THRESHOLD = 0.19
+CROWDSOURCE_MATCH_LIMIT = 12
 _RSS_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 
 
@@ -228,7 +231,7 @@ def search_media_sources(
                 items = future.result()
             except Exception:
                 continue
-            for item in items[:3]:
+            for item in items[:MAX_ITEMS_PER_SOURCE_QUERY]:
                 url = normalize_url(item.get("link", ""))
                 if not url or url in seen_urls:
                     continue
@@ -281,6 +284,8 @@ def search_media_sources(
                         )
                     )
 
+    matches.extend(search_crowdsource_matches(query_list, original_text, seen_urls, language_mode=language_mode))
+
     return sorted(
         matches,
         key=lambda match: (match.weighted_score, match.similarity),
@@ -289,11 +294,14 @@ def search_media_sources(
 
 
 def fetch_source_query_items(search_domain: str, query: str) -> list[dict[str, str]]:
-    recent_query = f"{query} site:{search_domain} when:{RECENT_SEARCH_WINDOW}"
     broad_query = f"{query} site:{search_domain}"
+    source_queries = [
+        f"{query} site:{search_domain} when:{window}"
+        for window in RECENT_SEARCH_WINDOWS
+    ] + [broad_query]
     items: list[dict[str, str]] = []
     seen_links: set[str] = set()
-    for source_query in (recent_query, broad_query):
+    for source_query in source_queries:
         feed_url = build_google_news_feed_url(source_query)
         for item in fetch_google_news_items(feed_url):
             link = item.get("link", "")
@@ -302,6 +310,84 @@ def fetch_source_query_items(search_domain: str, query: str) -> list[dict[str, s
             seen_links.add(link)
             items.append(item)
     return items
+
+
+def search_crowdsource_matches(
+    queries: list[str],
+    original_text: str,
+    seen_urls: set[str],
+    *,
+    language_mode: str = "multilingual",
+) -> list[SourceMatch]:
+    matches: list[SourceMatch] = []
+    query_label = queries[0] if queries else "crowdsourced recent lead"
+    for item in load_crowdsource_submissions(limit=CROWDSOURCE_MATCH_LIMIT):
+        url = str(item.get("url", ""))
+        if not url or url in seen_urls:
+            continue
+        source = source_for_url(url)
+        if not source:
+            continue
+        seen_urls.add(url)
+        lead_text = clean_text(f"{item.get('caption', '')} {item.get('note', '')}")
+        title, article_text = fetch_crowdsource_article_text(url, lead_text)
+        comparison_text = clean_text(f"{lead_text} {title} {article_text[:900]}")
+        similarity, matched_terms = claim_similarity(
+            original_text,
+            comparison_text,
+            language_mode=language_mode,
+        )
+        if similarity < 0.08:
+            continue
+        submitted_at = parse_iso_datetime(str(item.get("submitted_at", "")))
+        recency_score, age_hours = recency_signal(submitted_at)
+        source_weight = source.source_weight * 0.98
+        weighted_score = weighted_match_score(
+            similarity,
+            source_weight=source_weight,
+            speed_weight=source.speed_weight,
+            recency_score=recency_score,
+        )
+        matches.append(
+            SourceMatch(
+                source=source.name,
+                title=title or f"Recent community lead from {source.name}",
+                url=url,
+                published=f"Submitted {submitted_at.isoformat(timespec='seconds')}" if submitted_at else "Submitted recently",
+                similarity=round(similarity, 3),
+                snippet=article_text[:240] or lead_text[:240],
+                matched_terms=matched_terms,
+                query=query_label,
+                source_search_url=url,
+                outlet_id=source.outlet_id,
+                source_weight=round(source_weight, 3),
+                speed_weight=source.speed_weight,
+                recency_score=round(recency_score, 3),
+                weighted_score=round(weighted_score, 3),
+                published_at=submitted_at.isoformat(timespec="seconds") if submitted_at else "",
+                age_hours=round(age_hours, 2) if age_hours is not None else None,
+            )
+        )
+    return matches
+
+
+def fetch_crowdsource_article_text(url: str, fallback: str) -> tuple[str, str]:
+    try:
+        return fetch_url_text(url, timeout=ARTICLE_TIMEOUT)
+    except Exception:
+        return ("Crowdsourced recent lead", fallback)
+
+
+def parse_iso_datetime(value: str) -> datetime | None:
+    if not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def fetch_google_news_items(feed_url: str) -> list[dict[str, str]]:

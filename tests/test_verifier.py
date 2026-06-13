@@ -9,11 +9,13 @@ from nlp_project.verifier import (
     build_search_queries,
     extract_named_terms,
     extract_url_candidate,
+    fetch_source_query_items,
     is_probable_standalone_url,
     make_verdict,
     normalize_url,
     parse_published_at,
     recency_signal,
+    search_crowdsource_matches,
     validate_content,
     weighted_match_score,
 )
@@ -129,6 +131,58 @@ class VerifierTest(unittest.TestCase):
         )
 
         self.assertGreater(fresh_weighted, stale_unweighted)
+
+    @patch("nlp_project.verifier.fetch_google_news_items")
+    def test_fetch_source_query_items_checks_multiple_recent_windows(self, fetch_google_news_items) -> None:
+        fetch_google_news_items.side_effect = [
+            [{"link": "https://news.example/a"}],
+            [{"link": "https://news.example/a"}, {"link": "https://news.example/b"}],
+            [],
+            [{"link": "https://news.example/c"}],
+        ]
+
+        items = fetch_source_query_items("rappler.com", "health masks")
+
+        self.assertEqual([item["link"] for item in items], [
+            "https://news.example/a",
+            "https://news.example/b",
+            "https://news.example/c",
+        ])
+        called_urls = [call.args[0] for call in fetch_google_news_items.call_args_list]
+        self.assertEqual(len(called_urls), 4)
+        self.assertIn("when%3A1d", called_urls[0])
+        self.assertIn("when%3A7d", called_urls[1])
+        self.assertIn("when%3A30d", called_urls[2])
+
+    @patch("nlp_project.verifier.fetch_url_text")
+    @patch("nlp_project.verifier.load_crowdsource_submissions")
+    def test_search_crowdsource_matches_uses_recent_trusted_leads(
+        self,
+        load_crowdsource_submissions,
+        fetch_url_text,
+    ) -> None:
+        load_crowdsource_submissions.return_value = [
+            {
+                "url": "https://www.rappler.com/philippines/sample",
+                "caption": "Masks are still recommended in crowded public places.",
+                "note": "Recent health advisory article.",
+                "submitted_at": "2026-06-08T11:00:00+00:00",
+            }
+        ]
+        fetch_url_text.return_value = (
+            "Masks still recommended",
+            "Health experts say masks are still recommended in crowded public places.",
+        )
+
+        matches = search_crowdsource_matches(
+            ["masks crowded public places"],
+            "Masks are still recommended in crowded public places.",
+            set(),
+        )
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].source, "Rappler")
+        self.assertGreater(matches[0].weighted_score, 0)
 
     @patch("nlp_project.verifier.search_media_sources")
     def test_validate_content_returns_report_for_text(self, search_media_sources) -> None:
